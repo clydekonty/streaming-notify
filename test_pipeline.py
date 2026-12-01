@@ -146,7 +146,7 @@ class TestPipeline(unittest.TestCase):
                 os.remove(state_path)
 
     def test_email_html_generation(self):
-        """Verify email generator creates valid HTML with film cards and links."""
+        """Verify compact new alerts (Letterboxd link only) and link-free still streaming list."""
         alerts = [
             AlertItem(
                 tmdb_id=429197,
@@ -157,13 +157,47 @@ class TestPipeline(unittest.TestCase):
                 tmdb_watch_link="https://www.themoviedb.org/movie/429197-vice/watch",
             )
         ]
-        text, html_body = generate_email_content(alerts, username="kclyde")
+        still_streaming = [
+            AlertItem(
+                tmdb_id=949,
+                title="Heat",
+                year=1995,
+                service="Netflix",
+                letterboxd_link="https://letterboxd.com/film/heat-1995/",
+                tmdb_watch_link="https://www.themoviedb.org/movie/949-heat/watch",
+            ),
+            AlertItem(
+                tmdb_id=949,
+                title="Heat",
+                year=1995,
+                service="Amazon Prime Video",
+                letterboxd_link="https://letterboxd.com/film/heat-1995/",
+                tmdb_watch_link="https://www.themoviedb.org/movie/949-heat/watch",
+            ),
+        ]
+        text, html_body = generate_email_content(
+            alerts, username="kclyde", still_streaming=still_streaming
+        )
+        # New alerts section: compact, Letterboxd link only
         self.assertIn("Vice", text)
         self.assertIn("Netflix", text)
+        self.assertIn("https://letterboxd.com/film/vice-2018/", text)
+        self.assertNotIn("themoviedb.org", text)
         self.assertIn("Vice", html_body)
         self.assertIn("Netflix", html_body)
         self.assertIn("(2018)", html_body)
-        self.assertIn("Where to Watch", html_body)
+        self.assertIn("https://letterboxd.com/film/vice-2018/", html_body)
+        self.assertNotIn("Where to Watch", html_body)
+        self.assertNotIn("themoviedb.org", html_body)
+
+        # Still on streaming section: compact, grouped, no links
+        self.assertIn("Still on Streaming (1)", text)
+        self.assertIn("Heat (1995) — Netflix, Amazon Prime Video", text)
+        self.assertIn("Still on Streaming (1)", html_body)
+        self.assertIn("Heat", html_body)
+        self.assertIn("Netflix, Amazon Prime Video", html_body)
+        self.assertNotIn("heat-1995", html_body)
+        self.assertNotIn("heat-1995", text)
         self.assertIn("letterboxd.com/kclyde/watchlist", html_body)
 
     @patch("src.tmdb.TMDBClient.check_movie")

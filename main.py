@@ -91,6 +91,7 @@ def run_pipeline(
     # 4. TMDB & Streaming Provider Lookups
     tmdb = TMDBClient(api_key=config.tmdb_api_key or "mock_key")
     new_alerts: List[AlertItem] = []
+    still_streaming: List[AlertItem] = []
 
     # Mock provider mappings for demonstration if in mock mode
     mock_db = {
@@ -143,10 +144,20 @@ def run_pipeline(
 
         # Check deduplication in database
         for target_service, provider in matches:
+            item = AlertItem(
+                tmdb_id=avail.tmdb_id,
+                title=avail.title,
+                year=avail.year,
+                service=target_service,
+                letterboxd_link=film.link,
+                tmdb_watch_link=avail.watch_link,
+                logo_url=provider.logo_path,
+            )
             if db.is_notified(avail.tmdb_id, target_service):
                 logger.debug(
-                    "  -> Already notified for '%s' on %s.", avail.title, target_service
+                    "  -> Already notified for '%s' on %s (still streaming).", avail.title, target_service
                 )
+                still_streaming.append(item)
             else:
                 logger.info(
                     "  ★ NEW ARRIVAL: '%s%s' is streaming on %s!",
@@ -154,17 +165,7 @@ def run_pipeline(
                     f" ({avail.year})" if avail.year else "",
                     target_service,
                 )
-                new_alerts.append(
-                    AlertItem(
-                        tmdb_id=avail.tmdb_id,
-                        title=avail.title,
-                        year=avail.year,
-                        service=target_service,
-                        letterboxd_link=film.link,
-                        tmdb_watch_link=avail.watch_link,
-                        logo_url=provider.logo_path,
-                    )
-                )
+                new_alerts.append(item)
 
     # 5. Handle Notifications
     if not new_alerts:
@@ -187,6 +188,7 @@ def run_pipeline(
         alerts=new_alerts,
         username=config.letterboxd_username,
         dry_run=dry_run,
+        still_streaming=still_streaming,
     )
 
     # Record in database if sent and not dry-run

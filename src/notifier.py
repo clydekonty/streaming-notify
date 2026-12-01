@@ -27,63 +27,108 @@ class AlertItem:
     logo_url: Optional[str] = None
 
 
-def generate_email_content(alerts: List[AlertItem], username: str) -> tuple[str, str]:
+def _group_alerts_by_film(items: List[AlertItem]) -> List[tuple[str, Optional[int], List[str]]]:
+    """Group alert items by film, preserving order and deduplicating services."""
+    grouped: dict[tuple[int, str, Optional[int]], List[str]] = {}
+    for item in items:
+        key = (item.tmdb_id, item.title, item.year)
+        services = grouped.setdefault(key, [])
+        if item.service not in services:
+            services.append(item.service)
+    return [(title, year, services) for (_, title, year), services in grouped.items()]
+
+
+def generate_email_content(
+    alerts: List[AlertItem],
+    username: str,
+    still_streaming: Optional[List[AlertItem]] = None,
+) -> tuple[str, str]:
     """Generate both plain text and rich HTML email content for alerts."""
+    still_streaming = still_streaming or []
+    grouped_existing = _group_alerts_by_film(still_streaming)
+
     # Plain text version
     lines = [
         f"Letterboxd Watchlist Alert for @{username}",
         "=" * 40,
-        f"Great news! {len(alerts)} film(s) on your watchlist are newly streaming on your active subscriptions:\n",
+        f"New on Streaming ({len(alerts)}):\n",
     ]
 
     for item in alerts:
         year_str = f" ({item.year})" if item.year else ""
-        lines.append(f"• {item.title}{year_str}")
-        lines.append(f"  Streaming on: {item.service}")
-        if item.tmdb_watch_link:
-            lines.append(f"  Watch Provider Link: {item.tmdb_watch_link}")
-        if item.letterboxd_link:
-            lines.append(f"  Letterboxd: {item.letterboxd_link}")
-        lines.append("")
+        link_str = f" | Letterboxd: {item.letterboxd_link}" if item.letterboxd_link else ""
+        lines.append(f"• {item.title}{year_str} — {item.service}{link_str}")
 
+    if grouped_existing:
+        lines.append("")
+        lines.append(f"Still on Streaming ({len(grouped_existing)}):")
+        for title, year, services in grouped_existing:
+            year_str = f" ({year})" if year else ""
+            lines.append(f"• {title}{year_str} — {', '.join(services)}")
+
+    lines.append("")
     lines.append("-" * 40)
     lines.append(f"Watchlist: https://letterboxd.com/{username}/watchlist/")
     text_content = "\n".join(lines)
 
-    # HTML version
+    # HTML version - compact cards for new arrivals (Letterboxd link only)
     card_htmls = []
     for item in alerts:
         year_badge = f"<span class='year'>({html.escape(str(item.year))})</span>" if item.year else ""
         safe_title = html.escape(item.title)
         safe_service = html.escape(item.service)
 
-        buttons = []
-        if item.tmdb_watch_link:
-            buttons.append(
-                f"<a href='{html.escape(item.tmdb_watch_link)}' class='btn btn-primary' target='_blank'>Where to Watch</a>"
-            )
-        if item.letterboxd_link:
-            buttons.append(
-                f"<a href='{html.escape(item.letterboxd_link)}' class='btn btn-secondary' target='_blank'>Letterboxd</a>"
-            )
-
-        btn_container = f"<div class='btn-group'>{' '.join(buttons)}</div>" if buttons else ""
+        lb_link_html = (
+            f"<a href='{html.escape(item.letterboxd_link)}' class='btn-lb' target='_blank'>Letterboxd</a>"
+            if item.letterboxd_link
+            else ""
+        )
 
         card_htmls.append(
             f"""
             <div class="card">
-                <div class="card-content">
-                    <div class="film-header">
-                        <span class="film-title">{safe_title}</span> {year_badge}
-                    </div>
-                    <div class="platform-badge">
-                        <span class="pulse-dot"></span> Now Streaming on <strong>{safe_service}</strong>
-                    </div>
-                    {btn_container}
-                </div>
+                <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                    <tr>
+                        <td class="card-left">
+                            <div class="film-header">
+                                <span class="film-title">{safe_title}</span> {year_badge}
+                            </div>
+                            <div class="platform-badge">
+                                <span class="pulse-dot"></span> <strong>{safe_service}</strong>
+                            </div>
+                        </td>
+                        <td class="card-right" align="right" valign="middle">
+                            {lb_link_html}
+                        </td>
+                    </tr>
+                </table>
             </div>
             """
         )
+
+    existing_section_html = ""
+    if grouped_existing:
+        existing_rows = []
+        for idx, (title, year, services) in enumerate(grouped_existing):
+            year_str = f" <span class='existing-year'>({html.escape(str(year))})</span>" if year else ""
+            safe_title = html.escape(title)
+            safe_services = html.escape(", ".join(services))
+            border_cls = "existing-row" if idx == 0 else "existing-row existing-row-border"
+            existing_rows.append(
+                f"<div class='{border_cls}'>"
+                f"<span class='existing-title'>{safe_title}</span>{year_str}"
+                f" <span class='existing-sep'>&mdash;</span> "
+                f"<span class='existing-service'>{safe_services}</span>"
+                f"</div>"
+            )
+
+        existing_section_html = f"""
+      <div class="section-divider"></div>
+      <div class="section-heading">Still on Streaming ({len(grouped_existing)})</div>
+      <div class="existing-list">
+        {''.join(existing_rows)}
+      </div>
+        """
 
     html_content = f"""<!DOCTYPE html>
 <html>
@@ -97,7 +142,7 @@ def generate_email_content(alerts: List[AlertItem], username: str) -> tuple[str,
     background-color: #14181c;
     color: #9ab;
     margin: 0;
-    padding: 24px 12px;
+    padding: 20px 12px;
   }}
   .container {{
     max-width: 580px;
@@ -110,93 +155,127 @@ def generate_email_content(alerts: List[AlertItem], username: str) -> tuple[str,
   }}
   .header {{
     background: linear-gradient(135deg, #00e054 0%, #00b040 100%);
-    padding: 24px 28px;
+    padding: 18px 24px;
     text-align: left;
   }}
   .header h1 {{
     color: #14181c;
-    margin: 0 0 4px 0;
-    font-size: 22px;
+    margin: 0 0 2px 0;
+    font-size: 20px;
     font-weight: 800;
     letter-spacing: -0.5px;
   }}
   .header p {{
     color: #1a3824;
     margin: 0;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
   }}
   .content {{
-    padding: 24px 24px 12px 24px;
+    padding: 18px 22px 16px 22px;
   }}
   .subtitle {{
     color: #c7d1db;
-    font-size: 15px;
-    margin-bottom: 20px;
+    font-size: 14px;
+    margin-bottom: 12px;
     line-height: 1.4;
   }}
   .card {{
     background-color: #14181c;
     border: 1px solid #2c3440;
-    border-radius: 8px;
-    margin-bottom: 16px;
-    padding: 16px 18px;
+    border-radius: 7px;
+    margin-bottom: 8px;
+    padding: 10px 14px;
+  }}
+  .card-left {{
+    vertical-align: middle;
+  }}
+  .card-right {{
+    white-space: nowrap;
+    padding-left: 12px;
   }}
   .film-header {{
-    margin-bottom: 8px;
+    margin-bottom: 4px;
   }}
   .film-title {{
     color: #ffffff;
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 700;
   }}
   .year {{
     color: #89a;
-    font-size: 16px;
+    font-size: 13px;
     font-weight: 400;
   }}
   .platform-badge {{
     display: inline-block;
     background-color: rgba(0, 224, 84, 0.12);
     color: #00e054;
-    padding: 5px 10px;
+    padding: 2px 8px;
     border-radius: 4px;
-    font-size: 13px;
-    margin-bottom: 12px;
+    font-size: 12px;
   }}
   .pulse-dot {{
     display: inline-block;
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     background-color: #00e054;
     border-radius: 50%;
-    margin-right: 5px;
+    margin-right: 4px;
     vertical-align: middle;
   }}
-  .btn-group {{
-    margin-top: 8px;
-  }}
-  .btn {{
+  .btn-lb {{
     display: inline-block;
-    padding: 7px 14px;
+    padding: 5px 11px;
     border-radius: 5px;
     font-size: 12px;
     font-weight: 600;
     text-decoration: none;
-    margin-right: 8px;
-    margin-bottom: 4px;
-  }}
-  .btn-primary {{
-    background-color: #40bcf4;
-    color: #14181c !important;
-  }}
-  .btn-secondary {{
     background-color: #2c3440;
     color: #bcd !important;
   }}
+  .section-divider {{
+    border-top: 1px solid #2c3440;
+    margin: 16px 0 12px 0;
+  }}
+  .section-heading {{
+    color: #9ab;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    margin-bottom: 8px;
+  }}
+  .existing-list {{
+    background-color: #14181c;
+    border: 1px solid #2c3440;
+    border-radius: 7px;
+    padding: 4px 12px;
+  }}
+  .existing-row {{
+    padding: 5px 0;
+    font-size: 12px;
+    line-height: 1.4;
+  }}
+  .existing-row-border {{
+    border-top: 1px solid #222933;
+  }}
+  .existing-title {{
+    color: #d8e0e8;
+    font-weight: 600;
+  }}
+  .existing-year {{
+    color: #789;
+  }}
+  .existing-sep {{
+    color: #567;
+  }}
+  .existing-service {{
+    color: #8ab89b;
+  }}
   .footer {{
     background-color: #181d23;
-    padding: 18px 24px;
+    padding: 14px 22px;
     border-top: 1px solid #2c3440;
     font-size: 12px;
     color: #678;
@@ -219,6 +298,7 @@ def generate_email_content(alerts: List[AlertItem], username: str) -> tuple[str,
         <strong>{len(alerts)}</strong> new film(s) from your Letterboxd watchlist are now streaming on your active subscriptions:
       </div>
       {''.join(card_htmls)}
+      {existing_section_html}
     </div>
     <div class="footer">
       Automated alert generated by <a href="https://github.com">Letterboxd Streaming Alert</a>.<br>
@@ -244,7 +324,13 @@ class EmailNotifier:
         self.sender_app_password = sender_app_password
         self.recipient_email = recipient_email
 
-    def send_alert(self, alerts: List[AlertItem], username: str = "kclyde", dry_run: bool = False) -> bool:
+    def send_alert(
+        self,
+        alerts: List[AlertItem],
+        username: str = "kclyde",
+        dry_run: bool = False,
+        still_streaming: Optional[List[AlertItem]] = None,
+    ) -> bool:
         """
         Send an HTML email alert with the matched films.
 
@@ -254,10 +340,19 @@ class EmailNotifier:
             logger.info("No alerts to send.")
             return True
 
+        still_streaming = still_streaming or []
+
         if dry_run:
-            logger.info("[DRY RUN] Would send alert email for %d film(s) to %s", len(alerts), self.recipient_email)
+            logger.info(
+                "[DRY RUN] Would send alert email for %d new film(s) (and %d still streaming) to %s",
+                len(alerts),
+                len(_group_alerts_by_film(still_streaming)),
+                self.recipient_email,
+            )
             for a in alerts:
-                logger.info("  -> %s (%s) on %s", a.title, a.year or "N/A", a.service)
+                logger.info("  -> [NEW] %s (%s) on %s", a.title, a.year or "N/A", a.service)
+            for title, year, services in _group_alerts_by_film(still_streaming):
+                logger.info("  -> [STILL] %s (%s) on %s", title, year or "N/A", ", ".join(services))
             return True
 
         if not self.sender_email or not self.sender_app_password or not self.recipient_email:
@@ -265,7 +360,9 @@ class EmailNotifier:
             return False
 
         subject = f"🎬 Letterboxd Alert: {len(alerts)} Film{'s' if len(alerts) != 1 else ''} Now Streaming!"
-        text_body, html_body = generate_email_content(alerts, username=username)
+        text_body, html_body = generate_email_content(
+            alerts, username=username, still_streaming=still_streaming
+        )
 
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
